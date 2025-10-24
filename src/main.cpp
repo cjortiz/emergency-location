@@ -3,81 +3,89 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 
+// === GPS Setup ===
 TinyGPSPlus gps;
-HardwareSerial gpsSerial(2); // GPS: RX=16, TX=17
+HardwareSerial gpsSerial(2); // RX=16, TX=17
 
+// === WiFi Credentials ===
+const char *ssid = "moto g22_3087";
+const char *password = "mamamayet";
+
+// === Semaphore API Credentials ===
+const char *semaphoreApiUrl = "https://api.semaphore.co/api/v4/messages";
+const char *apiKey = "66c026e295385f5b68213d656b7fc3d4"; // Replace with your real API key
+const char *recipient = "09762912232";                     // Replace with your phone number
+
+// === LED Pins ===
+#define WIFI_LED 25
+#define GPS_LED 26
+
+// === State Flags ===
 bool smsSent = false;
+bool wifiConnected = false;
 
-const char *ssid = "PLDTHOMEFIBR37e90";
-const char *password = "PLDTWIFIy5kqh";
+// === Function Prototypes ===
+void connectWiFi();
+void sendSMS(const String &phone, const String &message);
+bool getGPSFix(double &latitude, double &longitude);
 
-// 👇 Function must be above setup() or forward-declared
-// void sendSMS(double lat, double lng)
-// {
-//   String message = "GPS Location:\nLat: " + String(lat, 6) + "\nLng: " + String(lng, 6);
-//   Serial.println("Sending SMS...");
-//   Serial.println(message);
-
-//   sim800.println("AT+CMGF=1"); // Text mode
-//   delay(1000);
-//   sim800.println("AT+CMGS=\"+639762912232\""); // Replace with your number
-//   delay(1000);
-//   sim800.print(message);
-//   delay(500);
-//   sim800.write(26); // Ctrl+Z
-//   Serial.println("SMS command sent.");
-// }
-
-void setup()
+// === WiFi Connection Function ===
+void connectWiFi()
 {
-  Serial.begin(115200);
-  gpsSerial.begin(9600, SERIAL_8N1, 16, 17); // GPS: RX=16, TX=17
-
-  Serial.println("System starting...");
-  delay(2000);
-
+  Serial.print("Connecting to WiFi");
   WiFi.begin(ssid, password);
+
   while (WiFi.status() != WL_CONNECTED)
   {
+    digitalWrite(WIFI_LED, !digitalRead(WIFI_LED)); // Blink while connecting
     delay(500);
     Serial.print(".");
   }
-  Serial.println("Connected to WiFi");
 
+  digitalWrite(WIFI_LED, HIGH); // ON when connected
+  Serial.println("\n✅ Connected to WiFi!");
+  wifiConnected = true;
 }
 
-void sendSMS(String phone, String message)
+// === Semaphore SMS Sender ===
+void sendSMS(const String &phone, const String &message)
 {
   if (WiFi.status() == WL_CONNECTED)
   {
     HTTPClient http;
-    http.begin("https://textbelt-sms.p.rapidapi.com/text");
-
-    // Add RapidAPI headers
+    http.begin(semaphoreApiUrl);
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-    http.addHeader("x-rapidapi-key", "d879ee695cmsh2a480039ebe6d7bp15ce5ejsn02e48930f3f0");
-    http.addHeader("x-rapidapi-host", "textbelt-sms.p.rapidapi.com");
 
-    String postData = "phone=" + phone + "&message=" + message ;
+    String postData = "apikey=" + String(apiKey) + "&number=" + phone + "&message=" + message;
+
     int httpResponseCode = http.POST(postData);
 
     if (httpResponseCode > 0)
     {
       String response = http.getString();
-      Serial.println("Response: " + response);
+      Serial.println("📨 Semaphore Response: " + response);
     }
     else
     {
-      Serial.println("Error sending SMS: " + String(httpResponseCode));
+      Serial.println("❌ Error sending SMS. HTTP code: " + String(httpResponseCode));
     }
 
     http.end();
   }
+  else
+  {
+    Serial.println("⚠️ WiFi not connected!");
+    digitalWrite(WIFI_LED, LOW);
+  }
 }
 
+// === GPS Fix Function ===
 bool getGPSFix(double &latitude, double &longitude)
 {
-  while (true)
+  unsigned long startTime = millis();
+  bool hasFix = false;
+
+  while (millis() - startTime < 60000) // Wait up to 60 seconds
   {
     while (gpsSerial.available())
     {
@@ -89,28 +97,62 @@ bool getGPSFix(double &latitude, double &longitude)
     {
       latitude = gps.location.lat();
       longitude = gps.location.lng();
-      return true; // GPS fix obtained, exit function
+      hasFix = true;
+      break;
     }
 
-    // Optional: print status while waiting
+    // Blink GPS LED while waiting
+    digitalWrite(GPS_LED, !digitalRead(GPS_LED));
     Serial.println("Waiting for GPS fix...");
     delay(1000);
   }
+
+  digitalWrite(GPS_LED, hasFix ? HIGH : LOW);
+  return hasFix;
 }
 
+// === Setup ===
+void setup()
+{
+  Serial.begin(115200);
+  gpsSerial.begin(9600, SERIAL_8N1, 16, 17);
+
+  pinMode(WIFI_LED, OUTPUT);
+  pinMode(GPS_LED, OUTPUT);
+
+  digitalWrite(WIFI_LED, LOW);
+  digitalWrite(GPS_LED, LOW);
+
+  Serial.println("System starting...");
+  delay(2000);
+
+  connectWiFi();
+
+  // Optional: test SMS
+  sendSMS(recipient, "🛰️ System online and ready.");
+}
+
+// === Loop ===
 void loop()
 {
-
   double lat, lng;
-  if (!smsSent && getGPSFix(lat, lng))
-  {
-    Serial.print("Latitude: ");
-    Serial.println(lat, 6);
-    Serial.print("Longitude: ");
-    Serial.println(lng, 6);
 
-    String message = "Latitude: " + String(lat, 6) + ", Longitude: " + String(lng, 6);
-    sendSMS("+639762912232", message);
-    smsSent = true; // ensures SMS is sent only once
+  if (!smsSent)
+  {
+    if (getGPSFix(lat, lng))
+    {
+      Serial.printf("✅ GPS Fix: Latitude: %.6f, Longitude: %.6f\n", lat, lng);
+
+      String message = "📍 GPS Location:\nLatitude: " + String(lat, 6) +
+                       "\nLongitude: " + String(lng, 6);
+
+      sendSMS(recipient, message);
+      smsSent = true;
+    }
+    else
+    {
+      Serial.println("❌ No GPS fix obtained. Retrying in 10 seconds...");
+      delay(10000);
+    }
   }
 }
